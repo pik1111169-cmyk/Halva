@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Обрезать видео</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+  #drop { border: 2px dashed #b0b0b0; border-radius: 12px; padding: 3rem 1rem; text-align: center; cursor: pointer; transition: background .15s; }
+  #drop.drag { background: #eef4ff; border-color: #2563eb; }
+  #video { width: 100%; margin-top: 1rem; border-radius: 8px; display: none; }
+  .controls { margin: 1rem 0; display: none; }
+  label { display: block; margin: .6rem 0; }
+  input[type=range] { width: 100%; }
+  .row { display: flex; gap: .6rem; align-items: center; }
+  .time { font-variant-numeric: tabular-nums; min-width: 5ch; }
+  button { padding: .55rem 1.1rem; border: none; border-radius: 8px; background: #2563eb; color: white; font-size: .95rem; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { margin-top: .8rem; color: #555; }
+</style>
+</head>
+<body>
+  <h1>Обрезать видео</h1>
+  <div id="drop">Перетащите видео сюда или нажмите, чтобы выбрать файл</div>
+  <input type="file" id="file" accept="video/*" style="display:none">
+  <video id="video" controls></video>
+
+  <div class="controls" id="controls">
+    <label>Начало: <span class="time" id="startT">00:00</span>
+      <input type="range" id="start" min="0" max="100" value="0" step="0.1">
+    </label>
+    <label>Конец: <span class="time" id="endT">00:00</span>
+      <input type="range" id="end" min="0" max="100" value="100" step="0.1">
+    </label>
+    <div class="row">
+      <button id="preview">Просмотр</button>
+      <button id="export">Сохранить обрезанное</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+<script>
+const drop = document.getElementById('drop');
+const fileInput = document.getElementById('file');
+const video = document.getElementById('video');
+const controls = document.getElementById('controls');
+const startS = document.getElementById('start');
+const endS = document.getElementById('end');
+const startT = document.getElementById('startT');
+const endT = document.getElementById('endT');
+const statusEl = document.getElementById('status');
+let blob = null, duration = 0;
+
+function fmt(s) {
+  s = Math.max(0, s);
+  const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = Math.floor(s%60);
+  return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0');
+}
+
+// Первый поддерживаемый кодек из списка; пустой mime = дефолт браузера.
+function pickMime() {
+  const pref = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm;codecs=h264',
+    'video/mp4;codecs=h264',
+    'video/webm'
+  ];
+  return pref.find(m => MediaRecorder.isTypeSupported(m)) || '';
+}
+
+drop.addEventListener('click', () => fileInput.click());
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('drag'); if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) load(fileInput.files[0]); });
+
+function load(f) {
+  blob = URL.createObjectURL(f);
+  video.src = blob;
+  video.style.display = 'block';
+  controls.style.display = 'block';
+  statusEl.textContent = 'Загружаем видео…';
+  video.onloadedmetadata = () => {
+    duration = video.duration;
+    startS.max = endS.max = duration;
+    startS.value = 0; endS.value = duration;
+    startT.textContent = fmt(0); endT.textContent = fmt(duration);
+    statusEl.textContent = 'Длительность: ' + fmt(duration);
+  };
+}
+
+function readPos(slider) { return Math.min(duration, Math.max(0, parseFloat(slider.value))); }
+startS.addEventListener('input', () => {
+  const v = readPos(startS);
+  if (v > readPos(endS)) endS.value = v;
+  startT.textContent = fmt(v);
+  video.currentTime = v;
+});
+endS.addEventListener('input', () => {
+  const v = readPos(endS);
+  if (v < readPos(startS)) startS.value = v;
+  endT.textContent = fmt(v);
+});
+
+document.getElementById('preview').addEventListener('click', () => {
+  video.currentTime = readPos(startS);
+  video.play();
+});
+
+document.getElementById('export').addEventListener('click', async () => {
+  const s = readPos(startS), e = readPos(endS);
+  if (e - s < 0.1) { statusEl.textContent = 'Отрезок слишком короткий.'; return; }
+  const mime = pickMime();
+  if (!mime) { statusEl.textContent = 'Ваш браузер не умеет записывать видео. Откройте в свежем Chrome, Яндекс Браузере, Edge, Safari или Firefox.'; return; }
+  statusEl.textContent = 'Обрезаем…';
+  try {
+    const recorder = new MediaRecorder(video.captureStream(), { mimeType: mime });
+    const chunks = [];
+    recorder.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data); };
+    recorder.onstop = () => {
+      const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+      const out = new Blob(chunks, { type: mime });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(out);
+      a.download = 'trimmed.' + ext;
+      a.click();
+      statusEl.textContent = 'Готово: ' + fmt(e - s) + ' сохранено.';
+    };
+    video.currentTime = s;
+    video.play();
+    recorder.start();
+    const stopAt = () => { if (video.currentTime >= e) { video.pause(); recorder.stop(); } };
+    video.addEventListener('timeupdate', stopAt);
+  } catch (err) {
+    statusEl.textContent = 'Ошибка: ' + err.message;
+  }
+});
+</script>
+</body>
+</html>
